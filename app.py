@@ -10,8 +10,8 @@ import xml.etree.ElementTree as ET
 from urllib.parse import quote
 import math
 
-st.set_page_config(page_title='Stock Momentum V4.2', page_icon='📈', layout='wide')
-st.title('Stock Momentum V4.2')
+st.set_page_config(page_title='Stock Momentum V4.3', page_icon='📈', layout='wide')
+st.title('Stock Momentum V4.3')
 st.caption('TradingView Scanner — données potentiellement différées, accès non officiel')
 MARKETS={'US':['america'],'UK':['uk'],'EUR':['austria','belgium','bulgaria','croatia','cyprus','estonia','finland','france','germany','greece','ireland','italy','latvia','lithuania','luxembourg','malta','netherlands','portugal','slovakia','slovenia','spain']}
 FIELDS=['name','description','exchange','currency','sector','industry','market_cap_basic','close','average_volume_30d_calc','average_volume_10d_calc','average_volume_90d_calc','Perf.1M','Perf.3M','Perf.6M','Perf.Y','isin','recommendation_buy','recommendation_sell','recommendation_hold','recommendation_strong_buy','recommendation_strong_sell','price_target_average','price_target_currency']
@@ -170,10 +170,11 @@ with st.form('filters'):
     liquidity=st.number_input('Liquidité quotidienne estimée minimale (EUR)',min_value=0.,value=500000.)
     submitted=st.form_submit_button('Lancer le screening',type='primary')
 if st.button('Vider le cache et actualiser au prochain screening'):
-    st.cache_data.clear(); st.session_state.pop('result_v42',None)
+    st.cache_data.clear(); st.session_state.pop('result_v43',None)
 if submitted:
-    st.session_state.pop('export_v42',None)
-    st.session_state.pop('result_v42',None)
+    st.session_state.pop('checked_v43',None)
+    st.session_state.pop('export_v43',None)
+    st.session_state.pop('result_v43',None)
     targets=[(g,m) for g in groups for m in MARKETS[g]]
     if not targets: st.warning('Sélectionner un marché'); st.stop()
     records=[]; coverage=[]; bar=st.progress(0)
@@ -252,9 +253,9 @@ if submitted:
     summary['% gagnants']=100*summary.gagnants/summary.analyses
     summary=summary.sort_values('% gagnants',ascending=False)
     winners=valid[valid.winner].sort_values('performance',ascending=False)
-    st.session_state['result_v42']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
-if 'result_v42' in st.session_state:
-    u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings=st.session_state['result_v42']
+    st.session_state['result_v43']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
+if 'result_v43' in st.session_state:
+    u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings=st.session_state['result_v43']
     a,b,c,d=st.columns(4); a.metric('Cotations reçues',len(listings)); b.metric('Titres regroupés',len(u)); c.metric('Éligibles',len(valid)); d.metric('Gagnants',len(winners))
     st.warning('Capitalisation EUR estimée : convention de devise du fournisseur à confirmer, notamment pour les cotations britanniques en pence. Liquidité estimée = dernier cours × volume moyen 30 jours (secours 10 ou 90 jours, indiqué dans volume_source). Performances fournisseur, non assimilables à un rendement total dividendes réinvestis.')
     with st.expander('Couverture et diagnostics',expanded=True):
@@ -280,18 +281,26 @@ if 'result_v42' in st.session_state:
     st.write('API configurées :',', '.join(k for k,v in keys.items() if v) or 'Aucune — actualités publiques uniquement')
     for c in ['investment_score','investment_stars','coverage_pct','recommendation','sources_ok','sources_json','news_score','news_sentiment','news_positive','news_negative','headline_count']:
         if c not in winners: winners[c]=None
+    sectors=sorted(winners.sector.dropna().unique().tolist())
+    chosen_sectors=st.multiselect('Filtrer par secteur (vide = tous)',sectors,key='sector_v43')
+    scope=winners[winners.sector.isin(chosen_sectors)] if chosen_sectors else winners
     page_size=100
-    pages=max(1,(len(winners)+page_size-1)//page_size)
-    page=st.number_input('Page de sélection',min_value=1,max_value=pages,value=1,step=1)
-    selection=winners.iloc[(page-1)*page_size:page*page_size][['ticker','description','zone','sector','performance','investment_score','news_sentiment']].copy()
-    selection.insert(0,'Analyser',False)
-    edited=st.data_editor(selection,hide_index=True,disabled=[c for c in selection.columns if c!='Analyser'],column_config={'Analyser':st.column_config.CheckboxColumn('Analyser',default=False)},key=f'selection_v42_{page}')
-    selected=edited.loc[edited.Analyser,'ticker'].tolist()
-    batch=st.selectbox('Taille maximale du lot',[5,10,25,50],index=0)
-    st.write('Titres cochés :',len(selected))
-    if st.button('Analyser les titres cochés',disabled=not selected):
-        st.session_state.pop('export_v42',None)
-        pending=winners[winners.ticker.isin(selected)].head(batch)
+    pages=max(1,(len(scope)+page_size-1)//page_size)
+    page=st.number_input('Page de sélection',min_value=1,max_value=pages,value=1,step=1,key='page_v43_'+str(chosen_sectors))
+    selection=scope.iloc[(page-1)*page_size:page*page_size][['ticker','description','zone','sector','performance']].copy()
+    selection_key='checked_v43'
+    checked=set(st.session_state.get(selection_key,[]))
+    selection.insert(0,'Analyser',selection.ticker.isin(checked))
+    edited=st.data_editor(selection,hide_index=True,disabled=[c for c in selection.columns if c!='Analyser'],column_config={'Analyser':st.column_config.CheckboxColumn('Analyser',default=False)},key=f'selection_v43_{chosen_sectors}_{page}')
+    checked.difference_update(selection.ticker.tolist())
+    checked.update(edited.loc[edited.Analyser,'ticker'].tolist())
+    st.session_state[selection_key]=list(checked)
+    selected=scope[scope.ticker.isin(checked)]
+    pending=selected if not selected.empty else scope
+    st.write('Titres cochés dans le filtre :',len(selected),'— Titres à analyser :',len(pending))
+    st.caption('Sans case cochée, tous les titres des secteurs sélectionnés seront analysés, toutes pages confondues.')
+    if st.button('Lancer la recherche',disabled=pending.empty):
+        st.session_state.pop('export_v43',None)
         progress=st.progress(0)
         for i,(idx,row) in enumerate(pending.iterrows()):
             results=research(row.ticker,str(row.description),keys)
@@ -301,7 +310,7 @@ if 'result_v42' in st.session_state:
         summary['note_moyenne']=summary.sector.map(winners.groupby('sector').analyst_score.mean())
         summary['couverture']=summary.sector.map(winners.groupby('sector').analyst_score.count()).fillna(0)
         summary['% notes 4-5']=summary.sector.map(winners[winners.analyst_score.notna()].groupby('sector').analyst_score.apply(lambda x:100*(x.round()>=4).mean()))
-        st.session_state['result_v42']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
+        st.session_state['result_v43']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
     st.write('Titres traités :',int(winners.sources_json.notna().sum()),'/',len(winners))
     with st.expander('Data Sources et actualités'):
         logs=[]
@@ -322,7 +331,7 @@ if 'result_v42' in st.session_state:
     st.subheader('Actions gagnantes')
     min_stars=st.slider('Minimum étoiles (0 = toutes)',0,5,0)
     min_analysts=st.number_input('Minimum analystes',min_value=0,value=0,step=1)
-    shown=winners.copy()
+    shown=winners[winners.sector.isin(chosen_sectors)].copy() if chosen_sectors else winners.copy()
     if min_stars: shown=shown[shown.analyst_score.round()>=min_stars]
     if min_analysts: shown=shown[shown.analyst_count>=min_analysts]
     result_pages=max(1,(len(shown)+99)//100)
@@ -334,6 +343,6 @@ if 'result_v42' in st.session_state:
         buf=io.BytesIO()
         with pd.ExcelWriter(buf,engine='openpyxl') as w:
             for name,d in [('Gagnants',winners),('Secteurs',summary),('Couverture',cov),('Diagnostic_filtre',diag)]: d.to_excel(w,sheet_name=name,index=False)
-        st.session_state['export_v42']=buf.getvalue()
-    if 'export_v42' in st.session_state:
-        st.download_button('Télécharger Excel',st.session_state['export_v42'],'momentum_v4_2.xlsx')
+        st.session_state['export_v43']=buf.getvalue()
+    if 'export_v43' in st.session_state:
+        st.download_button('Télécharger Excel',st.session_state['export_v43'],'momentum_v4_3.xlsx')
