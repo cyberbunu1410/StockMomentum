@@ -1,7 +1,2 @@
-# Stock Momentum
-1. Créer un dépôt GitHub et y déposer app.py et requirements.txt.
-2. Sur https://share.streamlit.io/ connecter GitHub, créer une application depuis ce dépôt, choisir app.py et Deploy.
-3. Ouvrir l'adresse fournie dans Safari, Partager > Sur l'écran d'accueil.
-
-Test local : pip install -r requirements.txt puis streamlit run app.py.
-Le CSV exemple est uniquement illustratif. Importer des listes complètes de tickers Yahoo UK/EUR pour élargir la couverture. Les listes US incluent potentiellement des instruments non ordinaires ; le filtre EQUITY ne garantit pas leur exclusion complète. Les capitalisations britanniques sont supposées en GBP, à vérifier. Les données sont indicatives, sans garantie de disponibilité, et les limites Yahoo peuvent interrompre les gros scans. Aucun conseil automatique ni accès presse intégré. Les secteurs sont enrichis uniquement pour les gagnants, donc pas de taux sectoriel exhaustif. Les résultats restent dans la session Streamlit et sont exportables. Les cours historiques sont hors dividendes.
+# Stock Momentum 2.0
+Déployer app.py sur Streamlit Community Cloud. Aucun CSV requis. Yahoo Finance via yfinance : screener régional paginé, métadonnées et historiques. Les régions et non les places officielles définissent la couverture; certaines régions peuvent être non prises en charge. Les limites Yahoo, les cotations multiples et les données manquantes empêchent de garantir l'exhaustivité. Les cours peuvent être différés. Les capitalisations en GBP sont supposées exprimées en livres même lorsque les cours sont en pence. Les premières analyses peuvent être longues et subir des limitations. Aucun test réseau réalisé. La presse et les analystes sont traités via une requête à copier dans ChatGPT.
