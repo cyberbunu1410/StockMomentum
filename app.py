@@ -4,8 +4,8 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title='Stock Momentum V3', page_icon='📈', layout='wide')
-st.title('Stock Momentum V3')
+st.set_page_config(page_title='Stock Momentum V3.1', page_icon='📈', layout='wide')
+st.title('Stock Momentum V3.1')
 st.caption('TradingView Scanner — données potentiellement différées, accès non officiel')
 MARKETS={'US':['america'],'UK':['uk'],'EUR':['austria','belgium','bulgaria','croatia','cyprus','estonia','finland','france','germany','greece','ireland','italy','latvia','lithuania','luxembourg','malta','netherlands','portugal','slovakia','slovenia','spain']}
 FIELDS=['name','description','exchange','currency','sector','industry','market_cap_basic','close','average_volume_30d','Perf.1M','Perf.3M','Perf.6M','Perf.Y']
@@ -68,19 +68,52 @@ if submitted:
     u['cap_eur_est']=u.market_cap_basic*u.fx
     u['turnover_eur_est']=u.close*u.average_volume_30d*u.fx
     u['performance']=u[PERF[months]]
-    valid=u[(u.cap_eur_est>=cap*1e6)&(u.turnover_eur_est>=liquidity)&u.performance.notna()].copy()
+    # Diagnostic independent and sequential eligibility checks.
+    checks={
+        'Capitalisation disponible':u.cap_eur_est.notna() & (u.cap_eur_est>0),
+        'Capitalisation >= minimum':u.cap_eur_est>=cap*1e6,
+        'Cours disponible':u.close.notna() & (u.close>0),
+        'Volume moyen disponible':u.average_volume_30d.notna() & (u.average_volume_30d>0),
+        'Liquidité >= minimum':u.turnover_eur_est>=liquidity,
+        'Performance disponible':u.performance.notna(),
+    }
+    diagnostics=[]
+    active=pd.Series(True,index=u.index)
+    diagnostics.append({'Étape':'Univers dédoublonné','Restants':int(active.sum()),'Exclus à cette étape':0})
+    for label,check in checks.items():
+        next_active=active & check.fillna(False)
+        diagnostics.append({'Étape':label,'Restants':int(next_active.sum()),
+                            'Exclus à cette étape':int(active.sum()-next_active.sum())})
+        active=next_active
+    valid=u.loc[active].copy()
+    diagnostics.append({'Étape':f'Performance > {threshold:g}%','Restants':int((valid.performance>threshold).sum()),
+                        'Exclus à cette étape':int((valid.performance<=threshold).sum())})
+    diag=pd.DataFrame(diagnostics)
+    independent=pd.DataFrame([{'Critère':k,'Réussissent':int(v.fillna(False).sum()),
+                               'Échouent':int((~v.fillna(False)).sum())} for k,v in checks.items()])
+    describe=u[['market_cap_basic','close','average_volume_30d','cap_eur_est','turnover_eur_est','performance']].describe(percentiles=[.1,.5,.9]).T.reset_index().rename(columns={'index':'Champ'})
     valid['sector']=valid.sector.fillna('Inconnu').replace('','Inconnu'); valid['winner']=valid.performance>threshold
     summary=valid.groupby('sector').agg(analyses=('winner','size'),gagnants=('winner','sum'),performance_mediane=('performance','median')).reset_index()
     summary['% gagnants']=100*summary.gagnants/summary.analyses
     summary=summary.sort_values('% gagnants',ascending=False)
     winners=valid[valid.winner].sort_values('performance',ascending=False)
-    st.session_state['result']=(u,valid,winners,summary,cov,months,threshold)
+    st.session_state['result']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe)
 if 'result' in st.session_state:
-    u,valid,winners,summary,cov,months,threshold=st.session_state['result']
+    u,valid,winners,summary,cov,months,threshold,diag,independent,describe=st.session_state['result']
     a,b,c=st.columns(3); a.metric('Cotations reçues',len(u)); b.metric('Éligibles',len(valid)); c.metric('Gagnants',len(winners))
     st.warning('Capitalisation EUR estimée : convention de devise du fournisseur à confirmer, notamment pour les cotations britanniques en pence. Liquidité estimée = dernier cours × volume moyen 30 jours. Performances fournisseur, non assimilables à un rendement total dividendes réinvestis.')
     with st.expander('Couverture et diagnostics',expanded=True):
-        st.dataframe(cov,hide_index=True); st.write('Conversions FX manquantes :',int(u.fx.isna().sum()),'Performances manquantes :',int(u.performance.isna().sum()))
+        st.dataframe(cov,hide_index=True)
+        st.write('Conversions FX manquantes :',int(u.fx.isna().sum()),'Performances manquantes :',int(u.performance.isna().sum()))
+        st.markdown('**Entonnoir des critères successifs**')
+        st.dataframe(diag,hide_index=True)
+        st.markdown('**Critères pris séparément**')
+        st.dataframe(independent,hide_index=True)
+        st.markdown('**Distribution des valeurs reçues**')
+        st.dataframe(describe,hide_index=True)
+        if valid.empty:
+            st.error("Aucune action éligible. Consultez les tableaux ci-dessus pour identifier la première exclusion massive et vérifier unités et devises.")
+        st.caption("Le diagnostic distingue les exclusions successives des valeurs manquantes et des critères indépendants.")
     st.subheader('Momentum sectoriel'); st.dataframe(summary,hide_index=True)
     if not summary.empty: st.bar_chart(summary.set_index('sector')['% gagnants'])
     st.caption('Dénominateur : cotations éligibles et renseignées, non toutes les sociétés. Doubles cotations possibles.')
@@ -88,5 +121,5 @@ if 'result' in st.session_state:
     st.text_area('Requête presse et analystes à copier dans ChatGPT',f'Analyse les perspectives sectorielles 2027–2028 sur la base de ce screening TradingView sur {months} mois, seuil > {threshold}%. Recherche presse et analystes récents, cite les sources, analyse risques et valorisations et propose une allocation 60% EUR / 40% USD. Couverture: {cov.to_string(index=False)}. Résultats: {summary.to_string(index=False)}.')
     buf=io.BytesIO()
     with pd.ExcelWriter(buf,engine='openpyxl') as w:
-        for name,d in [('Univers',u),('Eligibles',valid),('Gagnants',winners),('Secteurs',summary),('Couverture',cov)]: d.to_excel(w,sheet_name=name,index=False)
-    st.download_button('Exporter Excel',buf.getvalue(),'momentum_v3.xlsx')
+        for name,d in [('Univers',u),('Eligibles',valid),('Gagnants',winners),('Secteurs',summary),('Couverture',cov),('Diagnostic_filtre',diag),('Criteres',independent),('Distributions',describe)]: d.to_excel(w,sheet_name=name,index=False)
+    st.download_button('Exporter Excel',buf.getvalue(),'momentum_v3_1.xlsx')
