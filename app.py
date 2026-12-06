@@ -4,11 +4,11 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title='Stock Momentum V3.2', page_icon='📈', layout='wide')
-st.title('Stock Momentum V3.2')
+st.set_page_config(page_title='Stock Momentum V3.3', page_icon='📈', layout='wide')
+st.title('Stock Momentum V3.3')
 st.caption('TradingView Scanner — données potentiellement différées, accès non officiel')
 MARKETS={'US':['america'],'UK':['uk'],'EUR':['austria','belgium','bulgaria','croatia','cyprus','estonia','finland','france','germany','greece','ireland','italy','latvia','lithuania','luxembourg','malta','netherlands','portugal','slovakia','slovenia','spain']}
-FIELDS=['name','description','exchange','currency','sector','industry','market_cap_basic','close','average_volume_30d_calc','average_volume_10d_calc','average_volume_90d_calc','Perf.1M','Perf.3M','Perf.6M','Perf.Y']
+FIELDS=['name','description','exchange','currency','sector','industry','market_cap_basic','close','average_volume_30d_calc','average_volume_10d_calc','average_volume_90d_calc','Perf.1M','Perf.3M','Perf.6M','Perf.Y','isin','recommendation_buy','recommendation_sell','recommendation_hold','recommendation_strong_buy','recommendation_strong_sell','price_target_average','price_target_currency']
 PERF={1:'Perf.1M',3:'Perf.3M',6:'Perf.6M',12:'Perf.Y'}
 
 @st.cache_data(ttl=3600)
@@ -46,9 +46,9 @@ with st.form('filters'):
     liquidity=st.number_input('Liquidité quotidienne estimée minimale (EUR)',min_value=0.,value=500000.)
     submitted=st.form_submit_button('Lancer le screening',type='primary')
 if st.button('Vider le cache et actualiser au prochain screening'):
-    st.cache_data.clear(); st.session_state.pop('result',None)
+    st.cache_data.clear(); st.session_state.pop('result_v33',None)
 if submitted:
-    st.session_state.pop('result',None)
+    st.session_state.pop('result_v33',None)
     targets=[(g,m) for g in groups for m in MARKETS[g]]
     if not targets: st.warning('Sélectionner un marché'); st.stop()
     records=[]; coverage=[]; bar=st.progress(0)
@@ -76,6 +76,24 @@ if submitted:
     u['cap_eur_est']=u.market_cap_basic*u.fx
     u['turnover_eur_est']=u.close*u.average_volume_30d*u.fx
     u['performance']=u[PERF[months]]
+    rating_fields=['recommendation_strong_sell','recommendation_sell','recommendation_hold','recommendation_buy','recommendation_strong_buy']
+    for field in rating_fields+['price_target_average']:
+        u[field]=pd.to_numeric(u[field],errors='coerce')
+    votes=u[rating_fields].where(u[rating_fields]>=0)
+    u['analyst_count']=votes.sum(axis=1,min_count=5)
+    u['analyst_score']=votes.mul([1,2,3,4,5],axis=1).sum(axis=1,min_count=5)/u.analyst_count.where(u.analyst_count>0)
+    u['stars']=u.analyst_score.round().clip(1,5).map(lambda x: '★'*int(x)+'☆'*(5-int(x)) if pd.notna(x) else 'N/A')
+    target_fx=u.price_target_currency.map(rates)
+    u['upside_pct']=100*(u.price_target_average*target_fx/(u.close*u.fx).where(u.close>0)-1)
+    # Only merge verified identical security identifiers; never merge by ticker or company name.
+    isin=u['isin'].fillna('').astype(str).str.strip().str.upper()
+    known=isin.str.fullmatch(r'[A-Z]{2}[A-Z0-9]{9}[0-9]')
+    u['security_id']=isin.where(known,'TICKER:'+u.ticker)
+    u['listing_count']=u.groupby('security_id').ticker.transform('size')
+    u['other_listings']=u.groupby('security_id').ticker.transform(lambda x: ', '.join(sorted(set(x))))
+    listings=u.copy()
+    # Highest EUR turnover is the representative listing, not highest performance.
+    u=u.sort_values(['turnover_eur_est','ticker'],ascending=[False,True],na_position='last').drop_duplicates('security_id').copy()
     # Diagnostic independent and sequential eligibility checks.
     checks={
         'Capitalisation disponible':u.cap_eur_est.notna() & (u.cap_eur_est>0),
@@ -102,17 +120,22 @@ if submitted:
     describe=u[['market_cap_basic','close','average_volume_30d','cap_eur_est','turnover_eur_est','performance']].describe(percentiles=[.1,.5,.9]).T.reset_index().rename(columns={'index':'Champ'})
     valid['sector']=valid.sector.fillna('Inconnu').replace('','Inconnu'); valid['winner']=valid.performance>threshold
     summary=valid.groupby('sector').agg(analyses=('winner','size'),gagnants=('winner','sum'),performance_mediane=('performance','median')).reset_index()
+    analyst_summary=valid[valid.winner].groupby('sector').analyst_score.agg(note_moyenne='mean',couverture='count')
+    summary=summary.merge(analyst_summary,on='sector',how='left')
+    high=valid[valid.winner & valid.analyst_score.notna()].groupby('sector').analyst_score.apply(lambda x:100*(x.round()>=4).mean())
+    summary['% notes 4-5']=summary.sector.map(high)
     summary['% gagnants']=100*summary.gagnants/summary.analyses
     summary=summary.sort_values('% gagnants',ascending=False)
     winners=valid[valid.winner].sort_values('performance',ascending=False)
-    st.session_state['result']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe)
-if 'result' in st.session_state:
-    u,valid,winners,summary,cov,months,threshold,diag,independent,describe=st.session_state['result']
-    a,b,c=st.columns(3); a.metric('Cotations reçues',len(u)); b.metric('Éligibles',len(valid)); c.metric('Gagnants',len(winners))
+    st.session_state['result_v33']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
+if 'result_v33' in st.session_state:
+    u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings=st.session_state['result_v33']
+    a,b,c,d=st.columns(4); a.metric('Cotations reçues',len(listings)); b.metric('Titres regroupés',len(u)); c.metric('Éligibles',len(valid)); d.metric('Gagnants',len(winners))
     st.warning('Capitalisation EUR estimée : convention de devise du fournisseur à confirmer, notamment pour les cotations britanniques en pence. Liquidité estimée = dernier cours × volume moyen 30 jours (secours 10 ou 90 jours, indiqué dans volume_source). Performances fournisseur, non assimilables à un rendement total dividendes réinvestis.')
     with st.expander('Couverture et diagnostics',expanded=True):
         st.dataframe(cov,hide_index=True)
         st.write('Conversions FX manquantes :',int(u.fx.isna().sum()),'Performances manquantes :',int(u.performance.isna().sum()))
+        st.write('Cotations regroupées :',len(listings)-len(u),'ISIN disponibles :',int((~listings.security_id.str.startswith('TICKER:')).sum()),'Gagnants avec consensus :',int(winners.analyst_score.notna().sum()))
         st.markdown('**Entonnoir des critères successifs**')
         st.dataframe(diag,hide_index=True)
         st.markdown('**Critères pris séparément**')
@@ -126,10 +149,17 @@ if 'result' in st.session_state:
         st.caption("Le diagnostic distingue les exclusions successives des valeurs manquantes et des critères indépendants.")
     st.subheader('Momentum sectoriel'); st.dataframe(summary,hide_index=True)
     if not summary.empty: st.bar_chart(summary.set_index('sector')['% gagnants'])
-    st.caption('Dénominateur : cotations éligibles et renseignées, non toutes les sociétés. Doubles cotations possibles.')
-    st.subheader('Actions gagnantes'); st.dataframe(winners[['ticker','description','zone','sector','industry','currency','performance','cap_eur_est','turnover_eur_est','volume_source']],hide_index=True)
+    st.caption('Dénominateur : titres éligibles regroupés par ISIN disponible. Sans ISIN, les cotations restent distinctes. Classes d’actions différentes restent distinctes.')
+    st.subheader('Actions gagnantes')
+    min_stars=st.slider('Minimum étoiles (0 = toutes)',0,5,0)
+    min_analysts=st.number_input('Minimum analystes',min_value=0,value=0,step=1)
+    shown=winners.copy()
+    if min_stars: shown=shown[shown.analyst_score.round()>=min_stars]
+    if min_analysts: shown=shown[shown.analyst_count>=min_analysts]
+    st.dataframe(shown[['ticker','description','zone','sector','industry','currency','performance','stars','analyst_count','price_target_average','price_target_currency','upside_pct','cap_eur_est','turnover_eur_est','listing_count','other_listings','isin','volume_source']],hide_index=True)
+    st.caption('Consensus : moyenne pondérée des cinq catégories de recommandations. N/A si données incomplètes ou absentes. Objectif et potentiel uniquement si devises connues. Les filtres analystes ne changent pas le momentum sectoriel.')
     st.text_area('Requête presse et analystes à copier dans ChatGPT',f'Analyse les perspectives sectorielles 2027–2028 sur la base de ce screening TradingView sur {months} mois, seuil > {threshold}%. Recherche presse et analystes récents, cite les sources, analyse risques et valorisations et propose une allocation 60% EUR / 40% USD. Couverture: {cov.to_string(index=False)}. Résultats: {summary.to_string(index=False)}.')
     buf=io.BytesIO()
     with pd.ExcelWriter(buf,engine='openpyxl') as w:
-        for name,d in [('Univers',u),('Eligibles',valid),('Gagnants',winners),('Secteurs',summary),('Couverture',cov),('Diagnostic_filtre',diag),('Criteres',independent),('Distributions',describe)]: d.to_excel(w,sheet_name=name,index=False)
-    st.download_button('Exporter Excel',buf.getvalue(),'momentum_v3_2.xlsx')
+        for name,d in [('Cotations',listings),('Univers',u),('Eligibles',valid),('Gagnants',winners),('Secteurs',summary),('Couverture',cov),('Diagnostic_filtre',diag),('Criteres',independent),('Distributions',describe)]: d.to_excel(w,sheet_name=name,index=False)
+    st.download_button('Exporter Excel',buf.getvalue(),'momentum_v3_3.xlsx')
