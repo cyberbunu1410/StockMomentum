@@ -10,8 +10,8 @@ import xml.etree.ElementTree as ET
 from urllib.parse import quote
 import math
 
-st.set_page_config(page_title='Stock Momentum V4.3', page_icon='📈', layout='wide')
-st.title('Stock Momentum V4.3')
+st.set_page_config(page_title='Stock Momentum V4.4', page_icon='📈', layout='wide')
+st.title('Stock Momentum V4.4')
 st.caption('TradingView Scanner — données potentiellement différées, accès non officiel')
 MARKETS={'US':['america'],'UK':['uk'],'EUR':['austria','belgium','bulgaria','croatia','cyprus','estonia','finland','france','germany','greece','ireland','italy','latvia','lithuania','luxembourg','malta','netherlands','portugal','slovakia','slovenia','spain']}
 FIELDS=['name','description','exchange','currency','sector','industry','market_cap_basic','close','average_volume_30d_calc','average_volume_10d_calc','average_volume_90d_calc','Perf.1M','Perf.3M','Perf.6M','Perf.Y','isin','recommendation_buy','recommendation_sell','recommendation_hold','recommendation_strong_buy','recommendation_strong_sell','price_target_average','price_target_currency']
@@ -162,19 +162,21 @@ def assess(row,results):
         notes.append('Surveillance uniquement : données financières insuffisantes pour une recommandation achat/vente')
     return dict(news_score=news_score,news_sentiment=press_label,news_positive=pos,news_negative=neg,headline_count=headline_count,analyst_score=rating,analyst_count=max(counts) if counts else None,stars='★'*round(rating)+'☆'*(5-round(rating)) if rating else 'N/A',investment_score=score,investment_stars='★'*stars+'☆'*(5-stars) if stars else 'N/A',coverage_pct=coverage,recommendation=({5:'Strong Buy',4:'Buy',3:'Hold',2:'Sell',1:'Strong Sell'}.get(stars,'Données insuffisantes')+' — '+('; '.join(notes) or 'Aucun indicateur exploitable')),sources_ok=sum(x['status']=='OK' for x in results),sources_json=json.dumps(results,ensure_ascii=False))
 
+SECTORS=['Commercial Services','Communications','Consumer Durables','Consumer Non-Durables','Consumer Services','Distribution Services','Electronic Technology','Energy Minerals','Finance','Health Services','Health Technology','Industrial Services','Miscellaneous','Non-Energy Minerals','Process Industries','Producer Manufacturing','Retail Trade','Technology Services','Transportation','Utilities','Inconnu']
 with st.form('filters'):
     groups=st.multiselect('Marchés',list(MARKETS),default=list(MARKETS))
+    initial_sectors=st.multiselect('Secteurs (vide = tous)',sorted(set(SECTORS+st.session_state.get('known_sectors',[]))))
     months=st.selectbox('Période (mois)',list(PERF),index=2)
     threshold=st.number_input('Hausse strictement supérieure (%)',value=30.)
     cap=st.number_input('Capitalisation minimale (millions EUR)',min_value=0.,value=300.)
     liquidity=st.number_input('Liquidité quotidienne estimée minimale (EUR)',min_value=0.,value=500000.)
     submitted=st.form_submit_button('Lancer le screening',type='primary')
 if st.button('Vider le cache et actualiser au prochain screening'):
-    st.cache_data.clear(); st.session_state.pop('result_v43',None)
+    st.cache_data.clear(); st.session_state.pop('result_v44',None)
 if submitted:
     st.session_state.pop('checked_v43',None)
-    st.session_state.pop('export_v43',None)
-    st.session_state.pop('result_v43',None)
+    st.session_state.pop('export_v44',None)
+    st.session_state.pop('result_v44',None)
     targets=[(g,m) for g in groups for m in MARKETS[g]]
     if not targets: st.warning('Sélectionner un marché'); st.stop()
     records=[]; coverage=[]; bar=st.progress(0)
@@ -221,7 +223,10 @@ if submitted:
     # Highest EUR turnover is the representative listing, not highest performance.
     u=u.sort_values(['turnover_eur_est','ticker'],ascending=[False,True],na_position='last').drop_duplicates('security_id').copy()
     # Diagnostic independent and sequential eligibility checks.
+    u['sector']=u.sector.fillna('Inconnu').replace('','Inconnu')
+    st.session_state['known_sectors']=sorted(u.sector.unique().tolist())
     checks={
+        'Secteurs sélectionnés':u.sector.isin(initial_sectors) if initial_sectors else pd.Series(True,index=u.index),
         'Capitalisation disponible':u.cap_eur_est.notna() & (u.cap_eur_est>0),
         'Capitalisation >= minimum':u.cap_eur_est>=cap*1e6,
         'Cours disponible':u.close.notna() & (u.close>0),
@@ -253,9 +258,9 @@ if submitted:
     summary['% gagnants']=100*summary.gagnants/summary.analyses
     summary=summary.sort_values('% gagnants',ascending=False)
     winners=valid[valid.winner].sort_values('performance',ascending=False)
-    st.session_state['result_v43']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
-if 'result_v43' in st.session_state:
-    u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings=st.session_state['result_v43']
+    st.session_state['result_v44']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
+if 'result_v44' in st.session_state:
+    u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings=st.session_state['result_v44']
     a,b,c,d=st.columns(4); a.metric('Cotations reçues',len(listings)); b.metric('Titres regroupés',len(u)); c.metric('Éligibles',len(valid)); d.metric('Gagnants',len(winners))
     st.warning('Capitalisation EUR estimée : convention de devise du fournisseur à confirmer, notamment pour les cotations britanniques en pence. Liquidité estimée = dernier cours × volume moyen 30 jours (secours 10 ou 90 jours, indiqué dans volume_source). Performances fournisseur, non assimilables à un rendement total dividendes réinvestis.')
     with st.expander('Couverture et diagnostics',expanded=True):
@@ -300,7 +305,7 @@ if 'result_v43' in st.session_state:
     st.write('Titres cochés dans le filtre :',len(selected),'— Titres à analyser :',len(pending))
     st.caption('Sans case cochée, tous les titres des secteurs sélectionnés seront analysés, toutes pages confondues.')
     if st.button('Lancer la recherche',disabled=pending.empty):
-        st.session_state.pop('export_v43',None)
+        st.session_state.pop('export_v44',None)
         progress=st.progress(0)
         for i,(idx,row) in enumerate(pending.iterrows()):
             results=research(row.ticker,str(row.description),keys)
@@ -310,7 +315,7 @@ if 'result_v43' in st.session_state:
         summary['note_moyenne']=summary.sector.map(winners.groupby('sector').analyst_score.mean())
         summary['couverture']=summary.sector.map(winners.groupby('sector').analyst_score.count()).fillna(0)
         summary['% notes 4-5']=summary.sector.map(winners[winners.analyst_score.notna()].groupby('sector').analyst_score.apply(lambda x:100*(x.round()>=4).mean()))
-        st.session_state['result_v43']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
+        st.session_state['result_v44']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
     st.write('Titres traités :',int(winners.sources_json.notna().sum()),'/',len(winners))
     with st.expander('Data Sources et actualités'):
         logs=[]
@@ -343,6 +348,6 @@ if 'result_v43' in st.session_state:
         buf=io.BytesIO()
         with pd.ExcelWriter(buf,engine='openpyxl') as w:
             for name,d in [('Gagnants',winners),('Secteurs',summary),('Couverture',cov),('Diagnostic_filtre',diag)]: d.to_excel(w,sheet_name=name,index=False)
-        st.session_state['export_v43']=buf.getvalue()
-    if 'export_v43' in st.session_state:
-        st.download_button('Télécharger Excel',st.session_state['export_v43'],'momentum_v4_3.xlsx')
+        st.session_state['export_v44']=buf.getvalue()
+    if 'export_v44' in st.session_state:
+        st.download_button('Télécharger Excel',st.session_state['export_v44'],'momentum_v4_4.xlsx')
