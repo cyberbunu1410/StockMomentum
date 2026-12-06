@@ -10,8 +10,8 @@ import xml.etree.ElementTree as ET
 from urllib.parse import quote
 import math
 
-st.set_page_config(page_title='Stock Momentum V4.5', page_icon='📈', layout='wide')
-st.title('Stock Momentum V4.5')
+st.set_page_config(page_title='Stock Momentum V4.6', page_icon='📈', layout='wide')
+st.title('Stock Momentum V4.6')
 st.caption('TradingView Scanner — données potentiellement différées, accès non officiel')
 MARKETS={'US':['america'],'UK':['uk'],'EUR':['austria','belgium','bulgaria','croatia','cyprus','estonia','finland','france','germany','greece','ireland','italy','latvia','lithuania','luxembourg','malta','netherlands','portugal','slovakia','slovenia','spain']}
 FIELDS=['name','description','exchange','currency','sector','industry','market_cap_basic','close','average_volume_30d_calc','average_volume_10d_calc','average_volume_90d_calc','Perf.1M','Perf.3M','Perf.6M','Perf.Y','isin','recommendation_buy','recommendation_sell','recommendation_hold','recommendation_strong_buy','recommendation_strong_sell','price_target_average','price_target_currency']
@@ -387,7 +387,20 @@ if 'result_v45' in st.session_state:
     if st.button('Générer le prompt IA',disabled=ai_scope.empty):
         cols=['ticker','description','sector','industry','currency','performance','analyst_score','analyst_count','investment_score','recommendation','sources_json']
         st.session_state['prompt_v45']=(
-            'Réalise une analyse boursière approfondie et actualisée des titres ci-dessous. Recherche sur le web les news récentes, consensus et révisions des analystes, objectifs de cours, perspectives sectorielles, innovations récentes, krachs et fortes baisses du secteur et leurs causes, concurrents, parts de marché, M&A, fondamentaux, valorisation et risques. Distingue faits et hypothèses, cite les sources datées, signale les données manquantes. Donne des scénarios à 12 et 24 mois, un avis argumenté par titre et un classement avec allocation indicative 60% EUR / 40% USD. Ne traite pas les scores expérimentaux comme des recommandations professionnelles. '
+            """MISSION : agis comme un analyste financier indépendant. Produis une analyse approfondie, actualisée et critique des actions présélectionnées par Stock Momentum. Le screening est un point de départ quantitatif, pas une recommandation ni une base fondamentale exhaustive.
+
+RECHERCHE EXTERNE OBLIGATOIRE : utilise le web pour compléter et vérifier les données, notamment auprès des rapports annuels et trimestriels, relations investisseurs, publications réglementaires, bourses et presse financière fiable. Une valeur nulle, un score absent, une API HTTP 402 ou une clé absente signifie donnée indisponible, jamais une valeur économique nulle. Si tu ne peux pas accéder au web, indique cette limitation et ne fabrique aucune donnée.
+
+1. SECTEURS : tendances macroéconomiques, démographiques, géopolitiques, réglementaires et technologiques, croissance attendue, cyclicité, innovations récentes, disruption, investissements, M&A, faillites, krachs et fortes corrections récentes, causes et risques de contagion.
+2. CHAQUE ACTION : identité et place de cotation, devise, cours et date, modèle économique, avantages compétitifs, concurrents, parts de marché si disponibles, dernières actualités et résultats, croissance du CA et BPA, marges, flux de trésorerie disponible, dette nette, liquidité, dilution, guidance, valorisation historique et relative (PER, EV/EBITDA, rendement FCF selon pertinence), consensus et objectifs de cours récents, révisions et dispersion des analystes. Recherche activement les fondamentaux manquants.
+3. MOMENTUM : explique les catalyseurs de la hausse, distingue amélioration fondamentale, revalorisation, spéculation et événements exceptionnels. Évalue le risque de retournement, la durabilité du momentum et le potentiel résiduel. Ne confonds pas performance passée et rendement futur.
+4. CONCURRENCE : compare chaque titre à des pairs pertinents, y compris hors screening. Identifie les alternatives éventuellement supérieures et explique pourquoi, en les distinguant des titres présélectionnés.
+5. AVIS : scénarios baissier, central et haussier à 12 et 24 mois, hypothèses explicites, potentiel et risque de perte si estimables, catalyseurs, signaux d'invalidation, avis argumenté (acheter, renforcer, conserver, surveiller, éviter), niveau de conviction et classement rendement/risque. Ne force pas un avis si les données sont insuffisantes.
+6. PORTEFEUILLE : objectif global indicatif 60% EUR / 40% USD en devises de cotation, distinct de l'exposition économique réelle aux devises. Ne force pas cette allocation dans une sélection déséquilibrée. Présente d'abord les meilleures opportunités indépendamment de la devise, puis la faisabilité de l'objectif, les écarts et des alternatives hors screening à rechercher si nécessaire. Ne suppose pas connaître les positions existantes. Évite les concentrations excessives et justifie les pondérations éventuelles.
+7. LIVRABLE : synthèse exécutive, analyse sectorielle, fiches individuelles, tableau comparatif final avec avis, conviction, valorisation, potentiel, risques et sources, shortlist priorisée et alternatives. Cite les liens et dates des sources au niveau des affirmations, distingue faits, estimations et opinions. Signale les contradictions, données non vérifiables et limites. Ne présente pas les scores expérimentaux de Stock Momentum comme des avis professionnels. Si la liste est longue, organise le rapport en sections sans omettre silencieusement des titres.
+
+DONNÉES DE PRÉSÉLECTION (à vérifier et enrichir, non exhaustives) :
+"""
             +f'Screening sur {months} mois, seuil {threshold}%. Données collectées :\\n'
             +ai_scope[cols].to_json(orient='records',force_ascii=False)
             +'\\nMomentum sectoriel : '+summary.to_json(orient='records',force_ascii=False))
