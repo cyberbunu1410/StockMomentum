@@ -5,8 +5,8 @@ import io
 import time
 import math
 
-st.set_page_config(page_title='Stock Momentum 2.0',page_icon='📈')
-st.title('Stock Momentum 2.0')
+st.set_page_config(page_title='Stock Momentum 2.1',page_icon='📈')
+st.title('Stock Momentum 2.1')
 st.caption('US • UK • zone euro | Yahoo Finance, données potentiellement différées')
 REGIONS={'US':['us'],'UK':['gb'],'EUR':['at','be','hr','cy','ee','fi','fr','de','gr','ie','it','lv','lt','lu','mt','nl','pt','sk','si','es','bg']}
 @st.cache_data(ttl=21600)
@@ -21,7 +21,16 @@ def discover(region, mincap):
     # Yahoo screener supports region and intradaymarketcap (USD-normalized
     # screening is not assumed here: exact EUR filtering is done later).
     rows=[]; offset=0; total=None; issue=''
-    q=yf.EquityQuery('eq',['region',region])
+    try:
+        try:
+            q=yf.EquityQuery('eq',['region',region])
+        except ValueError:
+            if region != 'gb': raise
+            q=yf.EquityQuery('eq',['region','uk'])
+    except ValueError as e:
+        return [], None, f'Région non reconnue par Yahoo Finance ({region}): {e}'
+    except Exception as e:
+        return [], None, f'Erreur de construction de la requête: {e}'
     while True:
         try:
             r=yf.screen(q,offset=offset,size=250,sortField='ticker',sortAsc=True)
@@ -37,7 +46,7 @@ def discover(region, mincap):
 @st.cache_data(ttl=3600)
 def prices(tickers,months):
     end=pd.Timestamp.today().normalize(); start=end-pd.DateOffset(months=months)
-    d=yf.download(list(tickers),start=(start-pd.Timedelta(days=10)).date(),end=(end+pd.Timedelta(days=1)).date(),auto_adjust=False,progress=False,threads=4)
+    d=yf.download(list(tickers),start=(start-pd.Timedelta(days=10)).date(),end=(end+pd.Timedelta(days=1)).date(),auto_adjust=True,progress=False,threads=4)
     if d.empty: return []
     p=d['Close']; v=d['Volume']
     if isinstance(p,pd.Series): p=p.to_frame(name=tickers[0]); v=v.to_frame(name=tickers[0])
@@ -70,7 +79,10 @@ if st.button('Lancer le screening',type='primary'):
     if not regions: st.stop()
     bar=st.progress(0,text='Découverte des marchés')
     for j,(m,r) in enumerate(regions):
-        quotes,total,issue=discover(r,cap)
+        try:
+            quotes,total,issue=discover(r,cap)
+        except Exception as e:
+            quotes,total,issue=[],None,str(e)
         unique={q.get('symbol'):q for q in quotes if q.get('symbol') and q.get('quoteType')=='EQUITY'}
         coverage.append(dict(market=m,country=r,yahoo_total=total,received=len(quotes),equities=len(unique),issue=issue or ('Aucun titre retourné' if not quotes else '')))
         for t,q in list(unique.items())[:int(limit) or None]:
@@ -92,7 +104,7 @@ if st.button('Lancer le screening',type='primary'):
         if pd.isna(c) or pd.isna(row.marketCap): return None
         rate=fx_rate('GBP' if c in ('GBp','GBX') else c)
         return float(row.marketCap)*rate if rate else None
-    u['cap_eur']=u.apply(cap_eur,axis=1)
+    u['cap_eur']=pd.to_numeric(u.apply(cap_eur,axis=1),errors='coerce')
     eligible=u[u.cap_eur.notna() & (u.cap_eur>=cap*1e6)].copy()
     parts=[]; bar=st.progress(0,text='Cours historiques')
     for n in range(0,len(eligible),75):
@@ -104,7 +116,7 @@ if st.button('Lancer le screening',type='primary'):
     def turnover(row):
         if pd.isna(row.currency) or pd.isna(row.turnover_local): return None
         rate=fx_rate(row.currency); return row.turnover_local*rate if rate else None
-    a['turnover_eur']=a.apply(turnover,axis=1) if not a.empty else pd.Series(dtype=float)
+    a['turnover_eur']=pd.to_numeric(a.apply(turnover,axis=1),errors='coerce') if not a.empty else pd.Series(dtype=float)
     valid=a[a.return_pct.notna() & a.turnover_eur.notna() & (a.turnover_eur>=liquidity)].copy()
     valid['sector']=valid.sector.fillna('Inconnu').replace('','Inconnu')
     valid['winner']=valid.return_pct>threshold
