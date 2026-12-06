@@ -4,8 +4,8 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title='Stock Momentum V3.3', page_icon='📈', layout='wide')
-st.title('Stock Momentum V3.3')
+st.set_page_config(page_title='Stock Momentum V3.3.1', page_icon='📈', layout='wide')
+st.title('Stock Momentum V3.3.1')
 st.caption('TradingView Scanner — données potentiellement différées, accès non officiel')
 MARKETS={'US':['america'],'UK':['uk'],'EUR':['austria','belgium','bulgaria','croatia','cyprus','estonia','finland','france','germany','greece','ireland','italy','latvia','lithuania','luxembourg','malta','netherlands','portugal','slovakia','slovenia','spain']}
 FIELDS=['name','description','exchange','currency','sector','industry','market_cap_basic','close','average_volume_30d_calc','average_volume_10d_calc','average_volume_90d_calc','Perf.1M','Perf.3M','Perf.6M','Perf.Y','isin','recommendation_buy','recommendation_sell','recommendation_hold','recommendation_strong_buy','recommendation_strong_sell','price_target_average','price_target_currency']
@@ -46,9 +46,9 @@ with st.form('filters'):
     liquidity=st.number_input('Liquidité quotidienne estimée minimale (EUR)',min_value=0.,value=500000.)
     submitted=st.form_submit_button('Lancer le screening',type='primary')
 if st.button('Vider le cache et actualiser au prochain screening'):
-    st.cache_data.clear(); st.session_state.pop('result_v33',None)
+    st.cache_data.clear(); st.session_state.pop('result_v331',None)
 if submitted:
-    st.session_state.pop('result_v33',None)
+    st.session_state.pop('result_v331',None)
     targets=[(g,m) for g in groups for m in MARKETS[g]]
     if not targets: st.warning('Sélectionner un marché'); st.stop()
     records=[]; coverage=[]; bar=st.progress(0)
@@ -60,7 +60,7 @@ if submitted:
     bar.progress(1.,text='Terminé')
     cov=pd.DataFrame(coverage)
     if not records: st.dataframe(cov); st.error('Aucune donnée TradingView. Voir diagnostics HTTP.'); st.stop()
-    u=pd.DataFrame(records).drop_duplicates('ticker').copy()
+    u=pd.DataFrame(records).reindex(columns=[*FIELDS,'ticker','zone','market']).drop_duplicates('ticker').copy()
     try: rates=fx()
     except Exception as e: st.warning(f'Conversion FX indisponible : {e}. Seuls les titres EUR sont convertibles.'); rates={'EUR':1.}
     for c in ['market_cap_basic','close','average_volume_30d_calc','average_volume_10d_calc','average_volume_90d_calc',*PERF.values()]: u[c]=pd.to_numeric(u[c],errors='coerce')
@@ -121,21 +121,24 @@ if submitted:
     valid['sector']=valid.sector.fillna('Inconnu').replace('','Inconnu'); valid['winner']=valid.performance>threshold
     summary=valid.groupby('sector').agg(analyses=('winner','size'),gagnants=('winner','sum'),performance_mediane=('performance','median')).reset_index()
     analyst_summary=valid[valid.winner].groupby('sector').analyst_score.agg(note_moyenne='mean',couverture='count')
-    summary=summary.merge(analyst_summary,on='sector',how='left')
+    summary=summary.merge(analyst_summary.reset_index(),on='sector',how='left')
     high=valid[valid.winner & valid.analyst_score.notna()].groupby('sector').analyst_score.apply(lambda x:100*(x.round()>=4).mean())
     summary['% notes 4-5']=summary.sector.map(high)
     summary['% gagnants']=100*summary.gagnants/summary.analyses
     summary=summary.sort_values('% gagnants',ascending=False)
     winners=valid[valid.winner].sort_values('performance',ascending=False)
-    st.session_state['result_v33']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
-if 'result_v33' in st.session_state:
-    u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings=st.session_state['result_v33']
+    st.session_state['result_v331']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
+if 'result_v331' in st.session_state:
+    u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings=st.session_state['result_v331']
     a,b,c,d=st.columns(4); a.metric('Cotations reçues',len(listings)); b.metric('Titres regroupés',len(u)); c.metric('Éligibles',len(valid)); d.metric('Gagnants',len(winners))
     st.warning('Capitalisation EUR estimée : convention de devise du fournisseur à confirmer, notamment pour les cotations britanniques en pence. Liquidité estimée = dernier cours × volume moyen 30 jours (secours 10 ou 90 jours, indiqué dans volume_source). Performances fournisseur, non assimilables à un rendement total dividendes réinvestis.')
     with st.expander('Couverture et diagnostics',expanded=True):
         st.dataframe(cov,hide_index=True)
         st.write('Conversions FX manquantes :',int(u.fx.isna().sum()),'Performances manquantes :',int(u.performance.isna().sum()))
         st.write('Cotations regroupées :',len(listings)-len(u),'ISIN disponibles :',int((~listings.security_id.str.startswith('TICKER:')).sum()),'Gagnants avec consensus :',int(winners.analyst_score.notna().sum()))
+        st.markdown('**Disponibilité des champs analystes et ISIN**')
+        optional=FIELDS[FIELDS.index('isin'):]
+        st.dataframe(pd.DataFrame({'Champ':optional,'Valeurs disponibles':[int(listings[c].notna().sum()) for c in optional]}),hide_index=True)
         st.markdown('**Entonnoir des critères successifs**')
         st.dataframe(diag,hide_index=True)
         st.markdown('**Critères pris séparément**')
@@ -162,4 +165,4 @@ if 'result_v33' in st.session_state:
     buf=io.BytesIO()
     with pd.ExcelWriter(buf,engine='openpyxl') as w:
         for name,d in [('Cotations',listings),('Univers',u),('Eligibles',valid),('Gagnants',winners),('Secteurs',summary),('Couverture',cov),('Diagnostic_filtre',diag),('Criteres',independent),('Distributions',describe)]: d.to_excel(w,sheet_name=name,index=False)
-    st.download_button('Exporter Excel',buf.getvalue(),'momentum_v3_3.xlsx')
+    st.download_button('Exporter Excel',buf.getvalue(),'momentum_v3_3_1.xlsx')
