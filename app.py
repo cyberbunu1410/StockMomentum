@@ -4,13 +4,14 @@ import pandas as pd
 import requests
 import streamlit as st
 import statistics
+import re
 import json
 import xml.etree.ElementTree as ET
 from urllib.parse import quote
 import math
 
-st.set_page_config(page_title='Stock Momentum V4.0', page_icon='📈', layout='wide')
-st.title('Stock Momentum V4.0')
+st.set_page_config(page_title='Stock Momentum V4.1', page_icon='📈', layout='wide')
+st.title('Stock Momentum V4.1')
 st.caption('TradingView Scanner — données potentiellement différées, accès non officiel')
 MARKETS={'US':['america'],'UK':['uk'],'EUR':['austria','belgium','bulgaria','croatia','cyprus','estonia','finland','france','germany','greece','ireland','italy','latvia','lithuania','luxembourg','malta','netherlands','portugal','slovakia','slovenia','spain']}
 FIELDS=['name','description','exchange','currency','sector','industry','market_cap_basic','close','average_volume_30d_calc','average_volume_10d_calc','average_volume_90d_calc','Perf.1M','Perf.3M','Perf.6M','Perf.Y','isin','recommendation_buy','recommendation_sell','recommendation_hold','recommendation_strong_buy','recommendation_strong_sell','price_target_average','price_target_currency']
@@ -105,6 +106,22 @@ def number(x):
         return v if math.isfinite(v) else None
     except (ValueError,TypeError): return None
 
+def headline_sentiment(results):
+    positive=r'\b(beat[s]? estimates|raises? guidance|upgrade[ds]?|record profit|record revenue|profit rises|strong growth|wins? contract|above expectations|raises? outlook|surpasses expectations)\b'
+    negative=r'\b(miss(es|ed)? estimates|cuts? guidance|downgrade[ds]?|profit warning|profit falls|revenue falls|below expectations|cuts? outlook|bankruptcy|fraud investigation|misses expectations)\b'
+    seen=set(); pos=neg=0
+    for source in results:
+        for h in source.get('headlines',[]):
+            title=str(h.get('title') or '').lower()
+            normalized=re.sub(r'[^a-z0-9 ]','',title.split(' - ')[0]).strip()
+            if not normalized or normalized in seen: continue
+            seen.add(normalized)
+            p=bool(re.search(positive,title)); n=bool(re.search(negative,title))
+            if p and not n: pos+=1
+            if n and not p: neg+=1
+    score=50+50*(pos-neg)/(pos+neg) if pos+neg>=2 else None
+    return score,pos,neg,len(seen)
+
 def assess(row,results):
     scores={}; notes=[]; counts=[]
     consensus=[number(x.get('consensus')) for x in results]
@@ -132,11 +149,18 @@ def assess(row,results):
         if pe is not None and pe>0:
             scores['valorisation']=max(0,min(100,100-2*pe))
             notes.append(f'PER {pe:.1f} (non ajusté au secteur)')
-    weights={'consensus':30,'potentiel':20,'croissance':15,'valorisation':10}
+    news_score,pos,neg,headline_count=headline_sentiment(results)
+    if news_score is not None:
+        scores['presse']=news_score
+        notes.append(f'Titres de presse : {pos} signaux favorables, {neg} défavorables')
+    weights={'consensus':30,'potentiel':20,'croissance':15,'valorisation':10,'presse':5}
     coverage=sum(weights[k] for k in scores)
     score=sum(weights[k]*v for k,v in scores.items())/coverage if coverage>=60 else None
     stars=5 if score is not None and score>=80 else 4 if score is not None and score>=65 else 3 if score is not None and score>=45 else 2 if score is not None and score>=25 else 1 if score is not None else 0
-    return dict(analyst_score=rating,analyst_count=max(counts) if counts else None,stars='★'*round(rating)+'☆'*(5-round(rating)) if rating else 'N/A',investment_score=score,investment_stars='★'*stars+'☆'*(5-stars) if stars else 'N/A',coverage_pct=coverage,recommendation=({5:'Strong Buy',4:'Buy',3:'Hold',2:'Sell',1:'Strong Sell'}.get(stars,'Données insuffisantes')+' — '+('; '.join(notes) or 'Aucun indicateur exploitable')),sources_ok=sum(x['status']=='OK' for x in results),sources_json=json.dumps(results,ensure_ascii=False))
+    press_label='Non concluant' if news_score is None else 'Favorable' if news_score>60 else 'Défavorable' if news_score<40 else 'Mitigé'
+    if score is None:
+        notes.append('Surveillance uniquement : données financières insuffisantes pour une recommandation achat/vente')
+    return dict(news_score=news_score,news_sentiment=press_label,news_positive=pos,news_negative=neg,headline_count=headline_count,analyst_score=rating,analyst_count=max(counts) if counts else None,stars='★'*round(rating)+'☆'*(5-round(rating)) if rating else 'N/A',investment_score=score,investment_stars='★'*stars+'☆'*(5-stars) if stars else 'N/A',coverage_pct=coverage,recommendation=({5:'Strong Buy',4:'Buy',3:'Hold',2:'Sell',1:'Strong Sell'}.get(stars,'Données insuffisantes')+' — '+('; '.join(notes) or 'Aucun indicateur exploitable')),sources_ok=sum(x['status']=='OK' for x in results),sources_json=json.dumps(results,ensure_ascii=False))
 
 with st.form('filters'):
     groups=st.multiselect('Marchés',list(MARKETS),default=list(MARKETS))
@@ -146,9 +170,9 @@ with st.form('filters'):
     liquidity=st.number_input('Liquidité quotidienne estimée minimale (EUR)',min_value=0.,value=500000.)
     submitted=st.form_submit_button('Lancer le screening',type='primary')
 if st.button('Vider le cache et actualiser au prochain screening'):
-    st.cache_data.clear(); st.session_state.pop('result_v40',None)
+    st.cache_data.clear(); st.session_state.pop('result_v41',None)
 if submitted:
-    st.session_state.pop('result_v40',None)
+    st.session_state.pop('result_v41',None)
     targets=[(g,m) for g in groups for m in MARKETS[g]]
     if not targets: st.warning('Sélectionner un marché'); st.stop()
     records=[]; coverage=[]; bar=st.progress(0)
@@ -227,9 +251,9 @@ if submitted:
     summary['% gagnants']=100*summary.gagnants/summary.analyses
     summary=summary.sort_values('% gagnants',ascending=False)
     winners=valid[valid.winner].sort_values('performance',ascending=False)
-    st.session_state['result_v40']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
-if 'result_v40' in st.session_state:
-    u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings=st.session_state['result_v40']
+    st.session_state['result_v41']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
+if 'result_v41' in st.session_state:
+    u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings=st.session_state['result_v41']
     a,b,c,d=st.columns(4); a.metric('Cotations reçues',len(listings)); b.metric('Titres regroupés',len(u)); c.metric('Éligibles',len(valid)); d.metric('Gagnants',len(winners))
     st.warning('Capitalisation EUR estimée : convention de devise du fournisseur à confirmer, notamment pour les cotations britanniques en pence. Liquidité estimée = dernier cours × volume moyen 30 jours (secours 10 ou 90 jours, indiqué dans volume_source). Performances fournisseur, non assimilables à un rendement total dividendes réinvestis.')
     with st.expander('Couverture et diagnostics',expanded=True):
@@ -253,11 +277,16 @@ if 'result_v40' in st.session_state:
     st.subheader('Recherche multisource gratuite')
     keys={k:key_for(k) for k in ['FINNHUB_API_KEY','ALPHA_VANTAGE_API_KEY','FMP_API_KEY']}
     st.write('API configurées :',', '.join(k for k,v in keys.items() if v) or 'Aucune — actualités publiques uniquement')
-    for c in ['investment_score','investment_stars','coverage_pct','recommendation','sources_ok','sources_json']:
+    for c in ['investment_score','investment_stars','coverage_pct','recommendation','sources_ok','sources_json','news_score','news_sentiment','news_positive','news_negative','headline_count']:
         if c not in winners: winners[c]=None
-    batch=st.selectbox('Taille du lot',[5,10,25,50],index=0)
-    if st.button('Analyser le prochain lot'):
-        pending=winners[winners.sources_json.isna()].head(batch)
+    selection=winners[['ticker','description','zone','sector','performance','investment_score','news_sentiment']].copy()
+    selection.insert(0,'Analyser',False)
+    edited=st.data_editor(selection,hide_index=True,disabled=[c for c in selection.columns if c!='Analyser'],column_config={'Analyser':st.column_config.CheckboxColumn('Analyser',default=False)},key='selection_v41')
+    selected=edited.loc[edited.Analyser,'ticker'].tolist()
+    batch=st.selectbox('Taille maximale du lot',[5,10,25,50],index=0)
+    st.write('Titres cochés :',len(selected))
+    if st.button('Analyser les titres cochés',disabled=not selected):
+        pending=winners[winners.ticker.isin(selected)].head(batch)
         progress=st.progress(0)
         for i,(idx,row) in enumerate(pending.iterrows()):
             results=research(row.ticker,str(row.description),keys)
@@ -267,7 +296,7 @@ if 'result_v40' in st.session_state:
         summary['note_moyenne']=summary.sector.map(winners.groupby('sector').analyst_score.mean())
         summary['couverture']=summary.sector.map(winners.groupby('sector').analyst_score.count()).fillna(0)
         summary['% notes 4-5']=summary.sector.map(winners[winners.analyst_score.notna()].groupby('sector').analyst_score.apply(lambda x:100*(x.round()>=4).mean()))
-        st.session_state['result_v40']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
+        st.session_state['result_v41']=(u,valid,winners,summary,cov,months,threshold,diag,independent,describe,listings)
     st.write('Titres traités :',int(winners.sources_json.notna().sum()),'/',len(winners))
     with st.expander('Data Sources et actualités'):
         logs=[]
@@ -291,10 +320,10 @@ if 'result_v40' in st.session_state:
     shown=winners.copy()
     if min_stars: shown=shown[shown.analyst_score.round()>=min_stars]
     if min_analysts: shown=shown[shown.analyst_count>=min_analysts]
-    st.dataframe(shown[['ticker','description','zone','sector','industry','currency','performance','stars','analyst_count','investment_score','investment_stars','coverage_pct','recommendation','sources_ok','price_target_average','price_target_currency','upside_pct','cap_eur_est','turnover_eur_est','listing_count','other_listings','isin','volume_source']],hide_index=True)
-    st.caption('Consensus : médiane des fournisseurs disponibles, nombre maximal (non additionné). Score expérimental si couverture >=60 %. Actualités affichées sans notation automatique. Les filtres analystes ne changent pas le momentum sectoriel.')
+    st.dataframe(shown[['ticker','description','zone','sector','industry','currency','performance','stars','analyst_count','investment_score','investment_stars','coverage_pct','news_score','news_sentiment','news_positive','news_negative','headline_count','recommendation','sources_ok','price_target_average','price_target_currency','upside_pct','cap_eur_est','turnover_eur_est','listing_count','other_listings','isin','volume_source']],hide_index=True)
+    st.caption('Consensus : médiane des fournisseurs disponibles, nombre maximal (non additionné). Score expérimental si couverture >=60 %. Sentiment presse expérimental : règles lexicales anglaises sur titres uniquement, au moins deux signaux explicites. Ce score ne constitue pas un avis d’analyste. Les filtres analystes ne changent pas le momentum sectoriel.')
     st.text_area('Requête presse et analystes à copier dans ChatGPT',f'Analyse les perspectives sectorielles 2027–2028 sur la base de ce screening TradingView sur {months} mois, seuil > {threshold}%. Recherche presse et analystes récents, cite les sources, analyse risques et valorisations et propose une allocation 60% EUR / 40% USD. Couverture: {cov.to_string(index=False)}. Résultats: {summary.to_string(index=False)}.')
     buf=io.BytesIO()
     with pd.ExcelWriter(buf,engine='openpyxl') as w:
         for name,d in [('Cotations',listings),('Univers',u),('Eligibles',valid),('Gagnants',winners),('Secteurs',summary),('Couverture',cov),('Diagnostic_filtre',diag),('Criteres',independent),('Distributions',describe)]: d.to_excel(w,sheet_name=name,index=False)
-    st.download_button('Exporter Excel',buf.getvalue(),'momentum_v4.xlsx')
+    st.download_button('Exporter Excel',buf.getvalue(),'momentum_v4_1.xlsx')
