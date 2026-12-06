@@ -10,8 +10,8 @@ import xml.etree.ElementTree as ET
 from urllib.parse import quote
 import math
 
-st.set_page_config(page_title='Stock Momentum V4.7', page_icon='📈', layout='wide')
-st.title('Stock Momentum V4.7')
+st.set_page_config(page_title='Stock Momentum V4.8', page_icon='📈', layout='wide')
+st.title('Stock Momentum V4.8')
 st.caption('TradingView Scanner — données potentiellement différées, accès non officiel')
 MARKETS={'US':['america'],'UK':['uk'],'EUR':['austria','belgium','bulgaria','croatia','cyprus','estonia','finland','france','germany','greece','ireland','italy','latvia','lithuania','luxembourg','malta','netherlands','portugal','slovakia','slovenia','spain']}
 FIELDS=['name','description','exchange','currency','sector','industry','market_cap_basic','close','average_volume_30d_calc','average_volume_10d_calc','average_volume_90d_calc','Perf.1M','Perf.3M','Perf.6M','Perf.Y','isin','recommendation_buy','recommendation_sell','recommendation_hold','recommendation_strong_buy','recommendation_strong_sell','price_target_average','price_target_currency']
@@ -53,7 +53,74 @@ def get_json(url,params):
     r=requests.get(url,params=params,timeout=12); r.raise_for_status()
     return r.json()
 
-@st.cache_data(ttl=604800,show_spinner=False,max_entries=500)
+
+EXTRA_METRICS=['pe','forward_pe','ev_ebitda','fcf_yield_pct','net_debt_ebitda','float_shares','float_pct','pb','roe_pct','operating_margin_pct','quote_price','quote_currency','quote_date','target_mean','target_currency','target_upside_pct','fundamental_sources']
+@st.cache_data(ttl=86400,max_entries=1)
+def sec_tickers(agent):
+    r=requests.get('https://www.sec.gov/files/company_tickers_exchange.json',headers={'User-Agent':agent},timeout=15);r.raise_for_status()
+    x=r.json()
+    return {str(z['ticker']).upper():int(z['cik']) for z in [dict(zip(x['fields'],v)) for v in x['data']]}
+
+def sec_facts(symbol,agent):
+    cik=sec_tickers(agent).get(symbol.upper())
+    if not cik: return {}
+    url=f'https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json'
+    r=requests.get(url,headers={'User-Agent':agent},timeout=15);r.raise_for_status()
+    facts=r.json()['facts'].get('us-gaap',{})
+    def annual(tags):
+        for tag in tags:
+            entries=facts.get(tag,{}).get('units',{}).get('USD',[])
+            valid=[x for x in entries if x.get('form') in ('10-K','10-K/A') and x.get('start') and 330<=(pd.Timestamp(x['end'])-pd.Timestamp(x['start'])).days<=400]
+            if valid:
+                x=max(valid,key=lambda z:(z['end'],z.get('filed','')))
+                return x['val'],x['end']
+        return None,None
+    cfo,d=annual(['NetCashProvidedByUsedInOperatingActivities'])
+    capex,e=annual(['PaymentsToAcquirePropertyPlantAndEquipment','PaymentsToAcquireProductiveAssets'])
+    return {'annual_fcf':cfo-capex if cfo is not None and capex is not None and d==e else None,'date':d,'currency':'USD','filing_url':url} if d else {}
+
+def tv_extra(ticker):
+    fields={'price_earnings_ttm':'pe','price_earnings_forward_fy':'forward_pe','enterprise_value_ebitda_ttm':'ev_ebitda','price_book_fq':'pb','float_shares_outstanding':'float_shares','total_shares_outstanding':'shares','free_cash_flow_ttm':'fcf','market_cap_basic':'market_cap','net_debt_fq':'net_debt','ebitda_ttm':'ebitda','return_on_equity_fq':'roe_pct','operating_margin_ttm':'operating_margin_pct','close':'quote_price','currency':'quote_currency','price_target_average':'target_mean','price_target_currency':'target_currency'}
+    def batch(names):
+        r=requests.post('https://scanner.tradingview.com/global/scan',json={'symbols':{'tickers':[ticker],'query':{'types':[]}},'columns':names,'range':[0,1]},timeout=10)
+        if r.status_code==400 and len(names)>1:
+            mid=len(names)//2
+            return {**batch(names[:mid]),**batch(names[mid:])}
+        if r.status_code==400: return {}
+        r.raise_for_status()
+        data=r.json().get('data',[])
+        return dict(zip([fields[k] for k in names],data[0]['d'])) if data else {}
+    return {k:v for k,v in batch(list(fields)).items() if v is not None}
+
+def enrich_metrics(row,results):
+    out={}; provenance={}
+    for x in results:
+        for k in EXTRA_METRICS:
+            if (k not in out or (k in ('quote_price','quote_currency','quote_date') and x.get('quote_date') and x.get('source')=='Finnhub quote')) and x.get(k) is not None and k!='fundamental_sources':
+                out[k]=x[k];provenance[k]=x['source']
+        def ratio(k,a,b,m=1):
+            av=number(x.get(a));bv=number(x.get(b))
+            if k not in out and av is not None and bv is not None and bv>0:
+                out[k]=m*av/bv;provenance[k]=x['source']
+        ratio('fcf_yield_pct','fcf','market_cap',100)
+        ratio('net_debt_ebitda','net_debt','ebitda')
+        ratio('float_pct','float_shares','shares',100)
+        if x.get('source')=='SEC EDGAR' and row.currency=='USD' and 'fcf_yield_pct' not in out:
+            f=number(x.get('annual_fcf'));cap=number(row.market_cap_basic)
+            if f is not None and cap and cap>0:
+                out['fcf_yield_pct']=100*f/cap;provenance['fcf_yield_pct']='SEC annual FCF / TradingView market cap (not TTM)'
+    if 'quote_price' not in out:
+        out.update(quote_price=row.close,quote_currency=row.currency);provenance['quote_price']='TradingView screening (possibly delayed)'
+    if 'target_mean' not in out and pd.notna(row.price_target_average):
+        out.update(target_mean=row.price_target_average,target_currency=row.price_target_currency);provenance['target_mean']='TradingView screening'
+    p=number(out.get('quote_price'));t=number(out.get('target_mean'))
+    if p and p>0 and t and out.get('quote_currency')==out.get('target_currency'):
+        out['target_upside_pct']=100*(t/p-1)
+    out['fundamental_sources']=json.dumps(provenance,ensure_ascii=False)
+    return out
+
+
+@st.cache_data(ttl=3600,show_spinner=False,max_entries=500)
 def research(ticker,name,keys):
     exchange,_,symbol=ticker.partition(':')
     results=[]
@@ -75,7 +142,7 @@ def research(ticker,name,keys):
         if not x.get('Symbol'): return {}
         votes=[float(x.get(k,0) or 0) for k in ['AnalystRatingStrongSell','AnalystRatingSell','AnalystRatingHold','AnalystRatingBuy','AnalystRatingStrongBuy']]
         n=sum(votes)
-        return {'consensus':sum((i+1)*v for i,v in enumerate(votes))/n if n else None,'count':n or None,'target':x.get('AnalystTargetPrice'),'currency':x.get('Currency'),'growth':x.get('QuarterlyRevenueGrowthYOY'),'margin':x.get('ProfitMargin'),'pe':x.get('PERatio'),'date':x.get('LatestQuarter')}
+        return {'consensus':sum((i+1)*v for i,v in enumerate(votes))/n if n else None,'count':n or None,'target':x.get('AnalystTargetPrice'),'currency':x.get('Currency'),'growth':x.get('QuarterlyRevenueGrowthYOY'),'margin':x.get('ProfitMargin'),'pe':x.get('PERatio'),'forward_pe':x.get('ForwardPE'),'ev_ebitda':x.get('EVToEBITDA'),'pb':x.get('PriceToBookRatio'),'target_mean':x.get('AnalystTargetPrice'),'target_currency':x.get('Currency'),'date':x.get('LatestQuarter')}
     def fmp():
         x=get_json('https://financialmodelingprep.com/stable/grades-consensus',{'symbol':symbol,'apikey':keys['FMP_API_KEY']})
         if not isinstance(x,list) or not x: return {}
@@ -90,7 +157,25 @@ def research(ticker,name,keys):
     def gdelt():
         x=get_json('https://api.gdeltproject.org/api/v2/doc/doc',{'query':'"'+name.replace('"','')+'"','mode':'artlist','format':'json','maxrecords':10,'timespan':'30d'})
         return {'headlines':[{'title':a.get('title'),'url':a.get('url'),'date':a.get('seendate')} for a in x.get('articles',[])]} if x.get('articles') else {}
+    run('TradingView fundamentals','https://www.tradingview.com/',lambda:tv_extra(ticker))
     if exchange in US:
+        if keys.get('SEC_USER_AGENT'):
+            run('SEC EDGAR','https://data.sec.gov/',lambda:sec_facts(symbol,keys['SEC_USER_AGENT']))
+        else: results.append(dict(source='SEC EDGAR',url='https://data.sec.gov/',status='Configurer SEC_USER_AGENT (nom et email de contact)'))
+        if keys.get('FINNHUB_API_KEY'):
+            def quote_fh():
+                x=get_json('https://finnhub.io/api/v1/quote',{'symbol':symbol,'token':keys['FINNHUB_API_KEY']})
+                return {'quote_price':x['c'],'quote_currency':'USD','quote_date':pd.Timestamp(x['t'],unit='s',tz='UTC').isoformat()} if x.get('c',0)>0 and x.get('t') else {}
+            run('Finnhub quote','https://finnhub.io/docs/api/quote',quote_fh)
+            def metrics_fh():
+                x=get_json('https://finnhub.io/api/v1/stock/metric',{'symbol':symbol,'metric':'all','token':keys['FINNHUB_API_KEY']}).get('metric',{})
+                return {k:x[v] for k,v in {'pe':'peTTM','pb':'pbQuarterly','roe_pct':'roeTTM','operating_margin_pct':'operatingMarginTTM'}.items() if x.get(v) is not None}
+            run('Finnhub metrics','https://finnhub.io/docs/api/basic-financials',metrics_fh)
+        if keys.get('TWELVE_DATA_API_KEY'):
+            def twelve():
+                x=get_json('https://api.twelvedata.com/quote',{'symbol':symbol,'apikey':keys['TWELVE_DATA_API_KEY']})
+                return {'quote_price':x['close'],'quote_currency':x.get('currency'),'quote_date':x.get('datetime')} if x.get('close') else {}
+            run('Twelve Data','https://twelvedata.com/docs',twelve)
         for source,key,url,fn in [('Finnhub','FINNHUB_API_KEY','https://finnhub.io/docs/api/recommendation-trends',finnhub),('Alpha Vantage','ALPHA_VANTAGE_API_KEY','https://www.alphavantage.co/documentation/',alpha),('FMP','FMP_API_KEY','https://site.financialmodelingprep.com/',fmp)]:
             if keys.get(key): run(source,url,fn)
             else: results.append(dict(source=source,url=url,status='Clé absente'))
@@ -283,9 +368,11 @@ if 'result_v45' in st.session_state:
             st.error("Aucune action éligible. Consultez les tableaux ci-dessus pour identifier la première exclusion massive et vérifier unités et devises.")
         st.caption("Le diagnostic distingue les exclusions successives des valeurs manquantes et des critères indépendants.")
     st.subheader('Recherche multisource gratuite')
-    keys={k:key_for(k) for k in ['FINNHUB_API_KEY','ALPHA_VANTAGE_API_KEY','FMP_API_KEY']}
+    keys={k:key_for(k) for k in ['FINNHUB_API_KEY','ALPHA_VANTAGE_API_KEY','FMP_API_KEY','SEC_USER_AGENT','TWELVE_DATA_API_KEY']}
     st.write('API configurées :',', '.join(k for k,v in keys.items() if v) or 'Aucune — actualités publiques uniquement')
     for c in ['investment_score','investment_stars','coverage_pct','recommendation','sources_ok','sources_json','news_score','news_sentiment','news_positive','news_negative','headline_count']:
+        if c not in winners: winners[c]=None
+    for c in EXTRA_METRICS:
         if c not in winners: winners[c]=None
     sectors=sorted(winners.sector.dropna().unique().tolist())
     chosen_sectors=st.multiselect('Filtrer par secteur (vide = tous)',sectors,key='sector_v45')
@@ -333,7 +420,7 @@ if 'result_v45' in st.session_state:
                 status.write(f'Recherche news et analystes : {row.ticker}')
                 try:
                     results=research(row.ticker,str(row.description),keys)
-                    for k,v in assess(row,results).items(): winners.at[idx,k]=v
+                    for k,v in {**assess(row,results),**enrich_metrics(row,results)}.items(): winners.at[idx,k]=v
                 except Exception as e:
                     job['errors']+=1
                     winners.at[idx,'recommendation']='Erreur : '+type(e).__name__
@@ -366,6 +453,8 @@ if 'result_v45' in st.session_state:
     if not summary.empty: st.bar_chart(summary.set_index('sector')['% gagnants'])
     st.caption('Dénominateur : titres éligibles regroupés par ISIN disponible. Sans ISIN, les cotations restent distinctes. Classes d’actions différentes restent distinctes.')
     st.subheader('Actions gagnantes')
+    st.caption('Cours potentiellement différés. Sources des fondamentaux par champ dans fundamental_sources. Aucun spread M&A estimé sans offre officielle vérifiée.')
+    st.write('Gagnants cotés EUR :',int(winners.currency.eq('EUR').sum()),'— Titres EUR éligibles :',int(valid.currency.eq('EUR').sum()))
     min_stars=st.slider('Minimum étoiles (0 = toutes)',0,5,0)
     min_analysts=st.number_input('Minimum analystes',min_value=0,value=0,step=1)
     shown=winners[winners.sector.isin(chosen_sectors)].copy() if chosen_sectors else winners.copy()
@@ -373,7 +462,7 @@ if 'result_v45' in st.session_state:
     if min_analysts: shown=shown[shown.analyst_count>=min_analysts]
     result_pages=max(1,(len(shown)+99)//100)
     result_page=st.number_input('Page des résultats',min_value=1,max_value=result_pages,value=1,step=1,key=f'result_page_{chosen_sectors}_{min_stars}_{min_analysts}')
-    final_table=shown.iloc[(result_page-1)*100:result_page*100][['ticker','description','zone','sector','industry','currency','performance','stars','analyst_count','investment_score','investment_stars','coverage_pct','news_score','news_sentiment','news_positive','news_negative','headline_count','recommendation','sources_ok','price_target_average','price_target_currency','upside_pct','cap_eur_est','turnover_eur_est','listing_count','other_listings','isin','volume_source']].copy()
+    final_table=shown.iloc[(result_page-1)*100:result_page*100][['ticker','description','zone','sector','industry','currency','performance','stars','analyst_count','investment_score','investment_stars','coverage_pct','news_score','news_sentiment','news_positive','news_negative','headline_count','recommendation','sources_ok','price_target_average','price_target_currency','upside_pct','cap_eur_est','turnover_eur_est','listing_count','other_listings','isin','volume_source',*EXTRA_METRICS]].copy()
     ai_checked=set(st.session_state.get('ai_checked_v45',[]))
     final_table.insert(0,'IA',final_table.ticker.isin(ai_checked))
     final_edit=st.data_editor(final_table,hide_index=True,disabled=[c for c in final_table if c!='IA'],key=f'ai_table_v45_{result_page}_{chosen_sectors}_{min_stars}_{min_analysts}')
@@ -385,7 +474,7 @@ if 'result_v45' in st.session_state:
     if ai_scope.empty: ai_scope=shown
     st.write(f'Prompt IA : {len(ai_scope)} titres (sans sélection : tous les titres filtrés)')
     if st.button('Générer le prompt IA',disabled=ai_scope.empty):
-        cols=['ticker','description','sector','industry','currency','performance','analyst_score','analyst_count','investment_score','recommendation','sources_json']
+        cols=['ticker','description','sector','industry','currency','performance','analyst_score','analyst_count','investment_score','recommendation','sources_json',*EXTRA_METRICS]
         st.session_state['prompt_v45']=(
             """MISSION : agis comme un analyste financier indépendant. Produis une analyse approfondie, actualisée et critique des actions présélectionnées par Stock Momentum. Le screening est un point de départ quantitatif, pas une recommandation ni une base fondamentale exhaustive.
 
