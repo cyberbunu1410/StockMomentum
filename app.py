@@ -4,11 +4,11 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title='Stock Momentum V3.1', page_icon='📈', layout='wide')
-st.title('Stock Momentum V3.1')
+st.set_page_config(page_title='Stock Momentum V3.2', page_icon='📈', layout='wide')
+st.title('Stock Momentum V3.2')
 st.caption('TradingView Scanner — données potentiellement différées, accès non officiel')
 MARKETS={'US':['america'],'UK':['uk'],'EUR':['austria','belgium','bulgaria','croatia','cyprus','estonia','finland','france','germany','greece','ireland','italy','latvia','lithuania','luxembourg','malta','netherlands','portugal','slovakia','slovenia','spain']}
-FIELDS=['name','description','exchange','currency','sector','industry','market_cap_basic','close','average_volume_30d','Perf.1M','Perf.3M','Perf.6M','Perf.Y']
+FIELDS=['name','description','exchange','currency','sector','industry','market_cap_basic','close','average_volume_30d_calc','average_volume_10d_calc','average_volume_90d_calc','Perf.1M','Perf.3M','Perf.6M','Perf.Y']
 PERF={1:'Perf.1M',3:'Perf.3M',6:'Perf.6M',12:'Perf.Y'}
 
 @st.cache_data(ttl=3600)
@@ -63,7 +63,15 @@ if submitted:
     u=pd.DataFrame(records).drop_duplicates('ticker').copy()
     try: rates=fx()
     except Exception as e: st.warning(f'Conversion FX indisponible : {e}. Seuls les titres EUR sont convertibles.'); rates={'EUR':1.}
-    for c in ['market_cap_basic','close','average_volume_30d',*PERF.values()]: u[c]=pd.to_numeric(u[c],errors='coerce')
+    for c in ['market_cap_basic','close','average_volume_30d_calc','average_volume_10d_calc','average_volume_90d_calc',*PERF.values()]: u[c]=pd.to_numeric(u[c],errors='coerce')
+    u['average_volume_30d']=u['average_volume_30d_calc'].where(u['average_volume_30d_calc']>0)
+    u['volume_source']='30 jours'
+    for days in [10,90]:
+        candidate=u[f'average_volume_{days}d_calc']
+        use=u['average_volume_30d'].isna() & candidate.gt(0)
+        u.loc[use,'average_volume_30d']=candidate[use]
+        u.loc[use,'volume_source']=f'{days} jours (secours)'
+    u.loc[u['average_volume_30d'].isna(),'volume_source']='Indisponible'
     u['fx']=u.currency.map(rates)
     u['cap_eur_est']=u.market_cap_basic*u.fx
     u['turnover_eur_est']=u.close*u.average_volume_30d*u.fx
@@ -101,7 +109,7 @@ if submitted:
 if 'result' in st.session_state:
     u,valid,winners,summary,cov,months,threshold,diag,independent,describe=st.session_state['result']
     a,b,c=st.columns(3); a.metric('Cotations reçues',len(u)); b.metric('Éligibles',len(valid)); c.metric('Gagnants',len(winners))
-    st.warning('Capitalisation EUR estimée : convention de devise du fournisseur à confirmer, notamment pour les cotations britanniques en pence. Liquidité estimée = dernier cours × volume moyen 30 jours. Performances fournisseur, non assimilables à un rendement total dividendes réinvestis.')
+    st.warning('Capitalisation EUR estimée : convention de devise du fournisseur à confirmer, notamment pour les cotations britanniques en pence. Liquidité estimée = dernier cours × volume moyen 30 jours (secours 10 ou 90 jours, indiqué dans volume_source). Performances fournisseur, non assimilables à un rendement total dividendes réinvestis.')
     with st.expander('Couverture et diagnostics',expanded=True):
         st.dataframe(cov,hide_index=True)
         st.write('Conversions FX manquantes :',int(u.fx.isna().sum()),'Performances manquantes :',int(u.performance.isna().sum()))
@@ -109,6 +117,8 @@ if 'result' in st.session_state:
         st.dataframe(diag,hide_index=True)
         st.markdown('**Critères pris séparément**')
         st.dataframe(independent,hide_index=True)
+        st.markdown('**Sources du volume moyen**')
+        st.dataframe(u.volume_source.value_counts().rename_axis('Source').reset_index(name='Cotations'),hide_index=True)
         st.markdown('**Distribution des valeurs reçues**')
         st.dataframe(describe,hide_index=True)
         if valid.empty:
@@ -117,9 +127,9 @@ if 'result' in st.session_state:
     st.subheader('Momentum sectoriel'); st.dataframe(summary,hide_index=True)
     if not summary.empty: st.bar_chart(summary.set_index('sector')['% gagnants'])
     st.caption('Dénominateur : cotations éligibles et renseignées, non toutes les sociétés. Doubles cotations possibles.')
-    st.subheader('Actions gagnantes'); st.dataframe(winners[['ticker','description','zone','sector','industry','currency','performance','cap_eur_est','turnover_eur_est']],hide_index=True)
+    st.subheader('Actions gagnantes'); st.dataframe(winners[['ticker','description','zone','sector','industry','currency','performance','cap_eur_est','turnover_eur_est','volume_source']],hide_index=True)
     st.text_area('Requête presse et analystes à copier dans ChatGPT',f'Analyse les perspectives sectorielles 2027–2028 sur la base de ce screening TradingView sur {months} mois, seuil > {threshold}%. Recherche presse et analystes récents, cite les sources, analyse risques et valorisations et propose une allocation 60% EUR / 40% USD. Couverture: {cov.to_string(index=False)}. Résultats: {summary.to_string(index=False)}.')
     buf=io.BytesIO()
     with pd.ExcelWriter(buf,engine='openpyxl') as w:
         for name,d in [('Univers',u),('Eligibles',valid),('Gagnants',winners),('Secteurs',summary),('Couverture',cov),('Diagnostic_filtre',diag),('Criteres',independent),('Distributions',describe)]: d.to_excel(w,sheet_name=name,index=False)
-    st.download_button('Exporter Excel',buf.getvalue(),'momentum_v3_1.xlsx')
+    st.download_button('Exporter Excel',buf.getvalue(),'momentum_v3_2.xlsx')
